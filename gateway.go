@@ -232,8 +232,14 @@ type cliproxyRemoteMgmt struct {
 }
 
 type cliproxyAmpcode struct {
-	UpstreamURL                   string `yaml:"upstream-url"`
-	RestrictManagementToLocalhost bool   `yaml:"restrict-management-to-localhost"`
+	UpstreamURL                   string                  `yaml:"upstream-url"`
+	RestrictManagementToLocalhost bool                    `yaml:"restrict-management-to-localhost"`
+	ModelMappings                 []cliproxyModelMapping  `yaml:"model-mappings,omitempty"`
+}
+
+type cliproxyModelMapping struct {
+	From string `yaml:"from"`
+	To   string `yaml:"to"`
 }
 
 type cliproxyQuotaExceeded struct {
@@ -271,6 +277,7 @@ func (gw *ProviderGateway) writeConfig(appCfg *AppConfig) (string, error) {
 		Ampcode: cliproxyAmpcode{
 			UpstreamURL:                   appCfg.AmpcodeURL,
 			RestrictManagementToLocalhost: true,
+			ModelMappings:                 buildAmpcodeModelMappings(appCfg.AmpcodeModelMappings),
 		},
 		QuotaExceeded: cliproxyQuotaExceeded{
 			SwitchProject:      true,
@@ -346,4 +353,18 @@ func (gw *ProviderGateway) writeConfig(appCfg *AppConfig) (string, error) {
 
 	slog.Debug("wrote cliproxy config", "path", configPath)
 	return configPath, nil
+}
+
+func buildAmpcodeModelMappings(in []AmpcodeModelMapping) []cliproxyModelMapping {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]cliproxyModelMapping, 0, len(in))
+	for _, m := range in {
+		if m.From == "" || m.To == "" {
+			continue
+		}
+		out = append(out, cliproxyModelMapping{From: m.From, To: m.To})
+	}
+	return out
 }

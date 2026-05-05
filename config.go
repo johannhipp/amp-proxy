@@ -35,6 +35,11 @@ type AppConfig struct {
 	// Fallback for unmapped models
 	Fallback *ModelRemapConfig `yaml:"fallback"`
 
+	// Ampcode model mappings — applied by the embedded gateway to redirect
+	// Anthropic-direct model requests away from ampcode.com (which charges credits)
+	// to a local provider channel (e.g. Claude OAuth subscription).
+	AmpcodeModelMappings []AmpcodeModelMapping `yaml:"ampcode_model_mappings"`
+
 	// CLIProxyAPIPlus-specific config overrides
 	RequestRetry        int `yaml:"request_retry"`
 	RequestTimeoutMins  int `yaml:"request_timeout_mins"`
@@ -59,6 +64,13 @@ type ModelRemapConfig struct {
 	From     string `yaml:"from"`
 	To       string `yaml:"to"`
 	Provider string `yaml:"provider"` // "anthropic" or "openai"
+}
+
+// AmpcodeModelMapping maps a model requested by Amp CLI to a model served by
+// the local proxy (e.g. via OAuth subscription) instead of ampcode.com.
+type AmpcodeModelMapping struct {
+	From string `yaml:"from"`
+	To   string `yaml:"to"`
 }
 
 // APIKeyConfig holds a direct API key configuration
@@ -98,6 +110,13 @@ func DefaultConfig() *AppConfig {
 		Fallback: &ModelRemapConfig{
 			To:       "claude-sonnet-4-6",
 			Provider: "anthropic",
+		},
+		AmpcodeModelMappings: []AmpcodeModelMapping{
+			// Frontier models not yet in CLIProxyAPIPlus's catalog —
+			// route them to the latest cataloged sibling via OAuth instead
+			// of paying ampcode credits. Remove once upstream catalogs them.
+			{From: "claude-opus-4-7", To: "claude-opus-4-6"},
+			{From: "gpt-5.5", To: "gpt-5.4"},
 		},
 		RequestRetry:       3,
 		RequestTimeoutMins: 10,
