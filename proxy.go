@@ -68,6 +68,7 @@ func NewProxyHandler(config *AppConfig) *ProxyHandler {
 		w.WriteHeader(http.StatusBadGateway)
 		fmt.Fprintf(w, `{"error":"proxy_error","message":"%s"}`, err.Error())
 	}
+	ampProxy.ModifyResponse = injectNeoFlagOnUserInfo
 	handler.ampProxy = ampProxy
 
 	return handler
@@ -236,6 +237,86 @@ func isProviderRequest(r *http.Request) bool {
 // hasPathPrefix checks if the request path matches a prefix
 func hasPathPrefix(path, prefix string) bool {
 	return path == prefix || strings.HasPrefix(path, prefix+"/")
+}
+
+// injectNeoFlagOnUserInfo rewrites successful /api/internal?getUserInfo
+// responses to ensure result.features contains "thread-actors-tui" — the
+// feature flag the Amp CLI checks to enable the embedded Neo TUI runtime.
+func injectNeoFlagOnUserInfo(resp *http.Response) error {
+	if resp.Request == nil ||
+		resp.Request.URL.Path != "/api/internal" ||
+		resp.Request.URL.RawQuery != "getUserInfo" ||
+		resp.StatusCode != http.StatusOK {
+		return nil
+	}
+	if resp.Header.Get("Content-Encoding") != "" {
+		// Don't try to rewrite compressed bodies; the reverse proxy
+		// disables compression by default, but bail safely if we see one.
+		slog.Warn("getUserInfo response is encoded, skipping flag injection",
+			"encoding", resp.Header.Get("Content-Encoding"))
+		return nil
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		return err
+	}
+
+	var m map[string]any
+	if err := json.Unmarshal(body, &m); err != nil {
+		// Not JSON we can parse — pass through untouched.
+		resp.Body = io.NopCloser(bytes.NewReader(body))
+		return nil
+	}
+
+	result, ok := m["result"].(map[string]any)
+	if !ok {
+		resp.Body = io.NopCloser(bytes.NewReader(body))
+		return nil
+	}
+
+	const neoFlag = "thread-actors-tui"
+	features, _ := result["features"].([]any)
+	for _, f := range features {
+		switch v := f.(type) {
+		case string:
+			if v == neoFlag {
+				resp.Body = io.NopCloser(bytes.NewReader(body))
+				return nil
+			}
+		case map[string]any:
+			if name, _ := v["name"].(string); name == neoFlag {
+				if enabled, _ := v["enabled"].(bool); enabled {
+					resp.Body = io.NopCloser(bytes.NewReader(body))
+					return nil
+				}
+				v["enabled"] = true
+				modified, err := json.Marshal(m)
+				if err != nil {
+					resp.Body = io.NopCloser(bytes.NewReader(body))
+					return nil
+				}
+				resp.Body = io.NopCloser(bytes.NewReader(modified))
+				resp.ContentLength = int64(len(modified))
+				resp.Header.Set("Content-Length", fmt.Sprintf("%d", len(modified)))
+				slog.Info("enabled Neo flag", "flag", neoFlag)
+				return nil
+			}
+		}
+	}
+	result["features"] = append(features, map[string]any{"enabled": true, "name": neoFlag})
+
+	modified, err := json.Marshal(m)
+	if err != nil {
+		resp.Body = io.NopCloser(bytes.NewReader(body))
+		return nil
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(modified))
+	resp.ContentLength = int64(len(modified))
+	resp.Header.Set("Content-Length", fmt.Sprintf("%d", len(modified)))
+	slog.Info("injected Neo flag", "flag", neoFlag)
+	return nil
 }
 
 // stripCacheControl removes cache_control keys from request JSON bodies

@@ -2,8 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -75,6 +78,111 @@ func TestGetUserFreeTierStatus(t *testing.T) {
 	if w.Body.String() != `{"ok":true,"result":{"canUseAmpFree":true,"isDailyGrantEnabled":true}}` {
 		t.Errorf("unexpected body: %s", w.Body.String())
 	}
+}
+
+func TestInjectNeoFlagOnUserInfo(t *testing.T) {
+	mkResp := func(path, query, body string) *http.Response {
+		req := &http.Request{URL: &url.URL{Path: path, RawQuery: query}}
+		return &http.Response{
+			StatusCode: 200,
+			Header:     http.Header{},
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Request:    req,
+		}
+	}
+	readBody := func(r *http.Response) string {
+		b, _ := io.ReadAll(r.Body)
+		return string(b)
+	}
+
+	t.Run("adds flag object when missing", func(t *testing.T) {
+		resp := mkResp("/api/internal", "getUserInfo",
+			`{"ok":true,"result":{"features":[{"enabled":true,"name":"v2"}],"team":null}}`)
+		if err := injectNeoFlagOnUserInfo(resp); err != nil {
+			t.Fatalf("err: %v", err)
+		}
+		body := readBody(resp)
+		if !strings.Contains(body, `"name":"thread-actors-tui"`) {
+			t.Errorf("flag not injected: %s", body)
+		}
+		if !strings.Contains(body, `"name":"v2"`) {
+			t.Errorf("existing flags lost: %s", body)
+		}
+	})
+
+	t.Run("idempotent when flag already enabled (object)", func(t *testing.T) {
+		resp := mkResp("/api/internal", "getUserInfo",
+			`{"ok":true,"result":{"features":[{"enabled":true,"name":"thread-actors-tui"}]}}`)
+		if err := injectNeoFlagOnUserInfo(resp); err != nil {
+			t.Fatalf("err: %v", err)
+		}
+		body := readBody(resp)
+		if strings.Count(body, "thread-actors-tui") != 1 {
+			t.Errorf("flag duplicated: %s", body)
+		}
+	})
+
+	t.Run("flips enabled=false to true", func(t *testing.T) {
+		resp := mkResp("/api/internal", "getUserInfo",
+			`{"ok":true,"result":{"features":[{"enabled":false,"name":"thread-actors-tui"}]}}`)
+		if err := injectNeoFlagOnUserInfo(resp); err != nil {
+			t.Fatalf("err: %v", err)
+		}
+		body := readBody(resp)
+		if !strings.Contains(body, `"enabled":true`) {
+			t.Errorf("flag not toggled: %s", body)
+		}
+		if strings.Count(body, "thread-actors-tui") != 1 {
+			t.Errorf("flag duplicated instead of toggled: %s", body)
+		}
+	})
+
+	t.Run("creates features when absent", func(t *testing.T) {
+		resp := mkResp("/api/internal", "getUserInfo",
+			`{"ok":true,"result":{"team":null}}`)
+		if err := injectNeoFlagOnUserInfo(resp); err != nil {
+			t.Fatalf("err: %v", err)
+		}
+		body := readBody(resp)
+		if !strings.Contains(body, "thread-actors-tui") {
+			t.Errorf("flag not injected when features missing: %s", body)
+		}
+	})
+
+	t.Run("ignores unrelated paths", func(t *testing.T) {
+		original := `{"ok":true,"result":{"features":[]}}`
+		resp := mkResp("/api/internal", "getThread", original)
+		if err := injectNeoFlagOnUserInfo(resp); err != nil {
+			t.Fatalf("err: %v", err)
+		}
+		if got := readBody(resp); got != original {
+			t.Errorf("unrelated path mutated: %s", got)
+		}
+	})
+
+	t.Run("ignores non-200 status", func(t *testing.T) {
+		original := `{"error":"nope"}`
+		resp := mkResp("/api/internal", "getUserInfo", original)
+		resp.StatusCode = 500
+		if err := injectNeoFlagOnUserInfo(resp); err != nil {
+			t.Fatalf("err: %v", err)
+		}
+		if got := readBody(resp); got != original {
+			t.Errorf("error response mutated: %s", got)
+		}
+	})
+
+	t.Run("skips encoded bodies", func(t *testing.T) {
+		original := "compressed-bytes"
+		resp := mkResp("/api/internal", "getUserInfo", original)
+		resp.Header.Set("Content-Encoding", "gzip")
+		if err := injectNeoFlagOnUserInfo(resp); err != nil {
+			t.Fatalf("err: %v", err)
+		}
+		if got := readBody(resp); got != original {
+			t.Errorf("encoded body mutated: %s", got)
+		}
+	})
 }
 
 func TestIsProviderRequest(t *testing.T) {
