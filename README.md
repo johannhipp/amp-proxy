@@ -1,3 +1,6 @@
+> [!NOTE]
+> This project only worked for the previous major version of Amp. Since Amp is now a server-side product with thin frontends only, this project does not make sense to maintain anymore.
+
 # amp-proxy
 
 Use [Amp](https://ampcode.com) with your existing Claude Max, ChatGPT Plus, or Gemini subscriptions — no API billing.
